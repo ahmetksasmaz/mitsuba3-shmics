@@ -1,0 +1,42 @@
+diff --git a/src/cuda_core.cpp b/src/cuda_core.cpp
+index e0046e9..2f743e2 100644
+--- a/src/cuda_core.cpp
++++ b/src/cuda_core.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include "cuda.h"
+ #include "log.h"
+ #include "var.h"
+@@ -670,7 +671,10 @@ bool jitc_cuda_init() {
+         device.compute_capability = cc_major * 10 + cc_minor;
+         device.shared_memory_bytes = (uint32_t) shared_memory_bytes;
+         device.sm_count = (uint32_t) sm_count;
+-        device.memory_pool = memory_pool != 0;
++        // DRJIT_NO_MEMORY_POOL=1: plain allocations, which are really returned
++        // when the allocation cache is flushed (GPUs with little memory)
++        const char *no_pool = getenv("DRJIT_NO_MEMORY_POOL");
++        device.memory_pool = memory_pool != 0 && !(no_pool && no_pool[0] == '1');
+         device.preemptable = preemptable;
+         device.context = context;
+         device.modules.push_back(m);
+diff --git a/src/malloc.cpp b/src/malloc.cpp
+index 7348551..bf049cb 100644
+--- a/src/malloc.cpp
++++ b/src/malloc.cpp
+@@ -121,7 +121,15 @@ void* jitc_malloc(JitBackend backend, size_t size, bool shared) {
+     /* Round 'size' to the next larger power of two. This is somewhat
+        wasteful, but reduces the number of different sizes that an allocation
+        can have to a manageable amount that facilitates re-use. */
+-    size = round_pow2(size);
++    size_t rounded = round_pow2(size);
++
++    /* Larger CUDA buffers: steps of 1/16 of the power of two, which wastes at
++       most 1/8. This matters on GPUs with little memory. */
++    if (jitc_is_cuda(backend) && !shared && rounded >= ((size_t) 64 << 10)) {
++        size_t step = rounded / 16;
++        rounded = (size + step - 1) / step * step;
++    }
++    size = rounded;
+ 
+     ThreadState *ts = nullptr;
+     int device = 0;

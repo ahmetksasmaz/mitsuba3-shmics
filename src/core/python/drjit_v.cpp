@@ -109,6 +109,27 @@ MI_PY_EXPORT(DrJit) {
     bind_dr<ScalarNormal3f>(m, "ScalarNormal3f");
     bind_dr<ScalarNormal3d>(m, "ScalarNormal3d");
 
+    // Dr.Jit provides array types with up to 4 entries. Register those that
+    // operations on wider spectra (e.g. 'cuda_spectral31') evaluate to.
+    if constexpr (dr::size_v<UnpolarizedSpectrum> > 4) {
+        constexpr size_t Size = dr::size_v<UnpolarizedSpectrum>;
+        dr::ArrayBinding b;
+
+        // Masks of wide scalar arrays are packed, hence the plain bool array
+        dr::bind_array<dr::Array<bool, Size>>(b);
+        dr::bind_array<dr::Array<int8_t, Size>>(b);
+        dr::bind_array<dr::Array<uint8_t, Size>>(b);
+        dr::bind_array<dr::Array<int32_t, Size>>(b);
+        dr::bind_array<dr::Array<uint32_t, Size>>(b);
+        dr::bind_array<dr::Array<int64_t, Size>>(b);
+        dr::bind_array<dr::Array<uint64_t, Size>>(b);
+        dr::bind_array<dr::Array<dr::half, Size>>(b);
+        dr::bind_array<dr::Array<float, Size>>(b);
+        dr::bind_array<dr::Array<double, Size>>(b);
+
+        dr::bind_array_types<dr::Array<Float, Size>>(b);
+    }
+
     if constexpr (is_polarized_v<Spectrum>) {
         bind_dr<UnpolarizedSpectrum>(m, "UnpolarizedSpectrum");
         bind_dr<dr::value_t<Spectrum>>(m, "SpectrumEntry");

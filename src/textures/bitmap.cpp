@@ -506,6 +506,18 @@ protected:
             e.n_levels == 0 || e.n_levels > e.full_mip_levels())
             fail("invalid texture entry header");
 
+        // Save GPU memory: start at the first stored level that is no larger
+        // than ``max_resolution``.
+        int max_resolution = props.get<int>("max_resolution", 0);
+        while (max_resolution > 0 && e.n_levels > 1 &&
+               std::max(e.width, e.height) > (uint32_t) max_resolution) {
+            std::vector<uint8_t> skipped(e.level_bytes(0));
+            entry.read_array(skipped.data(), skipped.size());
+            e.width  = std::max(e.width >> 1, 1u);
+            e.height = std::max(e.height >> 1, 1u);
+            e.n_levels--;
+        }
+
         // A filtered lookup needs the complete MIP chain from the container.
         // Only the levels that will be used are decompressed.
         m_bc_levels = 1;
@@ -550,7 +562,8 @@ protected:
 
     /// Decompress block-compressed RGB inputs in spectral variants
     bool decompress_bc() const {
-        return is_spectral_v<Spectrum> && !m_raw && m_bc_header.channels >= 3;
+        return is_spectral_v<Spectrum> && !has_fixed_wavelengths_v<Spectrum> &&
+               !m_raw && m_bc_header.channels >= 3;
     }
 
     /// Build the implementation object from a container entry
@@ -586,7 +599,7 @@ protected:
     /// Construct the concrete `BitmapTextureImpl` for the chosen storage type
     template <typename StoredType, typename Tensor>
     Object *instantiate(Tensor &&tensor, bool srgb) const {
-        if constexpr (is_spectral_v<Spectrum>) {
+        if constexpr (is_spectral_v<Spectrum> && !has_fixed_wavelengths_v<Spectrum>) {
             if (!m_raw && tensor.shape()[2] == 3) {
                 // Spectral upsampling is nonlinear, which rules out MIP mapping
                 if (m_mip_filter != dr::MipFilter::Disabled)
@@ -769,7 +782,8 @@ public:
         MI_MASKED_FUNCTION(ProfilerPhase::TextureEvaluate, active);
 
         const size_t channels = m_texture.channel_count();
-        if (is_spectral_v<Spectrum> && !Upsample && channels != 1)
+        if (is_spectral_v<Spectrum> && !Upsample && channels != 1 &&
+            (!has_fixed_wavelengths_v<Spectrum> || m_raw))
             Throw("eval(): The bitmap texture \"%s\" was queried for a spectrum, "
                   "but its %zu-channel data does not undergo spectral "
                   "upsampling (raw=%s)!",
@@ -783,6 +797,12 @@ public:
             return eval_1(si, active);
         } else if constexpr (Upsample) {
             return interpolate_spectral(si, active);
+        } else if constexpr (has_fixed_wavelengths_v<Spectrum>) {
+            // Measured reflectance with the filtered color of the texture
+            if (channels == 1)
+                return interpolate_1(si, active);
+            return srgb_model_eval<UnpolarizedSpectrum>(interpolate_3(si, active),
+                                                        si.wavelengths);
         } else if constexpr (is_spectral_v<Spectrum>) {
             // Only monochromatic textures reach this point (see above)
             return interpolate_1(si, active);

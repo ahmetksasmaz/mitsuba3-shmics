@@ -73,7 +73,7 @@ MI_VARIANT Sensor<Float, Spectrum>::Sensor(const Properties &props) : Base(props
 MI_VARIANT std::pair<typename Sensor<Float, Spectrum>::Wavelength, Spectrum>
 Sensor<Float, Spectrum>::sample_wavelengths(const SurfaceInteraction3f& /*si*/, Float sample,
                                             Mask active) const {
-    if constexpr (is_spectral_v<Spectrum>) {
+    if constexpr (is_spectral_v<Spectrum> && !has_fixed_wavelengths_v<Spectrum>) {
         if (m_srf != nullptr) {
             return m_srf->sample_spectrum(
                     dr::zeros<SurfaceInteraction3f>(),

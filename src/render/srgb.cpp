@@ -5,6 +5,8 @@
 #include <mitsuba/render/srgb.h>
 #include <rgb2spec.h>
 #include <atomic>
+#include <cstring>
+#include <fstream>
 #include <mutex>
 
 NAMESPACE_BEGIN(mitsuba)
@@ -62,6 +64,49 @@ static SRGBModelState<Float> *srgb_model() {
     return s;
 }
 
+/// Table of measured reflectances on a grid of colors, see `eval_measured()`
+template <typename Float> struct MeasuredTable {
+    using Float32 = dr::float32_array_t<dr::detached_t<Float>>;
+    static constexpr size_t Stride = 32; // 31 bands and one unused entry
+    uint32_t res = 0;
+    DynamicBuffer<Float32> data;
+};
+
+template <typename Float, typename Spectrum>
+static std::atomic<MeasuredTable<Float> *> measured_table_state { nullptr };
+
+template <typename Float, typename Spectrum>
+static const MeasuredTable<Float> *measured_table() {
+    using Table = MeasuredTable<Float>;
+    std::atomic<Table *> &state = measured_table_state<Float, Spectrum>;
+    Table *t = state.load(std::memory_order_acquire);
+    if (likely(t))
+        return t;
+
+    std::lock_guard<std::mutex> lock(model_mutex);
+    t = state.load(std::memory_order_relaxed);
+    if (!t) {
+        fs::path path = file_resolver()->resolve("data/shmics_reflectance.bin");
+        std::ifstream f(path.string(), std::ios::binary);
+        char magic[8];
+        uint32_t res = 0;
+        if (!f.read(magic, 8) || std::memcmp(magic, "SHMICSR1", 8) != 0 ||
+            !f.read((char *) &res, 4) || res < 2 || res > 256)
+            Throw("RGB colors in this variant need the table of measured "
+                  "reflectances \"%s\". Create it with "
+                  "tools/shmics/spectral_library.py.", path.string());
+        std::vector<float> values((size_t) res * res * res * Table::Stride);
+        if (!f.read((char *) values.data(), values.size() * sizeof(float)))
+            Throw("\"%s\" is truncated", path.string());
+
+        t = new Table();
+        t->res  = res;
+        t->data = dr::load<DynamicBuffer<typename Table::Float32>>(values.data(), values.size());
+        state.store(t, std::memory_order_release);
+    }
+    return t;
+}
+
 MI_VARIANT void SRGBModel<Float, Spectrum>::static_shutdown() {
     std::lock_guard<std::mutex> lock(model_mutex);
     SRGBModelState<Float> *s = srgb_model_state<Float, Spectrum>.exchange(nullptr);
@@ -69,6 +114,7 @@ MI_VARIANT void SRGBModel<Float, Spectrum>::static_shutdown() {
         rgb2spec_free(s->model);
         delete s;
     }
+    delete measured_table_state<Float, Spectrum>.exchange(nullptr);
 }
 
 MI_VARIANT dr::Array<float, 3>
@@ -161,6 +207,52 @@ SRGBModel<Float, Spectrum>::fetch_jit(const Color<Float, 3> &color) {
             mono_coeff = dr::replace_grad(mono_coeff, result);
 
         return dr::select(mono, mono_coeff, result);
+    }
+}
+
+MI_VARIANT unpolarized_spectrum_t<Spectrum>
+SRGBModel<Float, Spectrum>::eval_measured(const Color<Float, 3> &color) {
+    if constexpr (!has_fixed_wavelengths_v<Spectrum>) {
+        DRJIT_MARK_USED(color);
+        Throw("eval_measured(): requires a variant with fixed wavelengths");
+    } else {
+        using Result  = unpolarized_spectrum_t<Spectrum>;
+        using UInt32  = dr::uint32_array_t<Float>;
+        using Mask    = dr::mask_t<Float>;
+        using Table   = MeasuredTable<Float>;
+        using Entry   = dr::Array<typename Table::Float32, Table::Stride>;
+
+        const Table *t = measured_table<Float, Spectrum>();
+        uint32_t res = t->res;
+
+        // The grid is uniform in the square root of the linear color
+        Color<Float, 3> x = dr::sqrt(dr::clip(color, 0.f, 1.f)) * (float) (res - 1);
+        UInt32 ir = dr::minimum(UInt32(x.r()), res - 2),
+               ig = dr::minimum(UInt32(x.g()), res - 2),
+               ib = dr::minimum(UInt32(x.b()), res - 2);
+        Float fr = x.r() - Float(ir), fg = x.g() - Float(ig), fb = x.b() - Float(ib);
+
+        // Tetrahedral interpolation: walk from the lower to the upper corner of
+        // the cell, first along the axis with the largest fraction
+        UInt32 dr_ = 1u, dg = res, db = res * res;
+        Mask max_r = fr >= fg && fr >= fb, min_b = fb <= fr && fb <= fg;
+        UInt32 step_max = dr::select(max_r, dr_, dr::select(fg >= fb, dg, db)),
+               step_min = dr::select(min_b, db, dr::select(fg <= fr, dg, dr_));
+        Float f_max = dr::maximum(fr, dr::maximum(fg, fb)),
+              f_min = dr::minimum(fr, dr::minimum(fg, fb)),
+              f_mid = fr + fg + fb - f_max - f_min;
+
+        UInt32 base = (ib * res + ig) * res + ir,
+               all  = dr_ + dg + db;
+        auto entry = [&](const UInt32 &i) { return dr::gather<Entry>(t->data, i); };
+        Entry e0 = entry(base), e1 = entry(base + step_max),
+              e2 = entry(base + all - step_min), e3 = entry(base + all);
+
+        Result result;
+        for (size_t i = 0; i < dr::size_v<Result>; ++i)
+            result[i] = Float(e0[i]) * (1.f - f_max) + Float(e1[i]) * (f_max - f_mid) +
+                        Float(e2[i]) * (f_mid - f_min) + Float(e3[i]) * f_min;
+        return result;
     }
 }
 

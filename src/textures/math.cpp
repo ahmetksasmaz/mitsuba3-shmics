@@ -1,3 +1,4 @@
+#include <mitsuba/render/srgb.h>
 #include <mitsuba/render/texture.h>
 #include <mitsuba/render/interaction.h>
 #include <mitsuba/core/properties.h>
@@ -560,6 +561,10 @@ public:
             if (m_color_ops)
                 return UnpolarizedSpectrum(luminance(eval_3(si, active)));
         }
+        // Fixed wavelengths: compute the color, then look up its measured
+        // reflectance. This also covers the color handling operations.
+        if constexpr (has_fixed_wavelengths_v<Spectrum>)
+            return srgb_model_eval<UnpolarizedSpectrum>(eval_3(si, active), si.wavelengths);
         return run([&](uint32_t i) { return m_inputs[i]->eval(si, active); });
     }
 

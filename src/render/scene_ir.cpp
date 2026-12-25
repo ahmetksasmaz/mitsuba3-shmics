@@ -129,6 +129,35 @@ SceneIR SceneIRBuilder<Float, Spectrum>::build(Scene<Float, Spectrum> *scene) {
         }
         for (size_t k = 0; k < NumGeometryKinds; ++k) {
             for (auto &[mask, bucket] : buckets[k]) {
+                // Building one BLAS needs memory for the whole uncompacted
+                // structure. Split large sets of meshes so that scenes with
+                // many triangles can be built on GPUs with little memory.
+                constexpr size_t MaxFaces = 1500000;
+                size_t faces = 0;
+                if ((ShapeIR::Kind) k == ShapeIR::Kind::Triangles)
+                    for (const ShapeIR &g : bucket)
+                        faces += g.face_count;
+                if (faces > 2 * MaxFaces) {
+                    std::vector<ShapeIR> part;
+                    size_t n = 0;
+                    auto flush = [&]() {
+                        if (part.empty())
+                            return;
+                        out_indices.push_back((uint32_t) sd.blases.size());
+                        sd.blases.push_back(BlasEntry{ (ShapeIR::Kind) k, mask,
+                                                       std::move(part) });
+                        part = std::vector<ShapeIR>();
+                        n = 0;
+                    };
+                    for (ShapeIR &g : bucket) {
+                        if (n + g.face_count > MaxFaces)
+                            flush();
+                        n += g.face_count;
+                        part.push_back(std::move(g));
+                    }
+                    flush();
+                    continue;
+                }
                 out_indices.push_back((uint32_t) sd.blases.size());
                 sd.blases.push_back(
                     BlasEntry{ (ShapeIR::Kind) k, mask, std::move(bucket) });

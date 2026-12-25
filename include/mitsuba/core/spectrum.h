@@ -471,6 +471,12 @@ template <typename Value> Value pdf_rgb_spectrum(const Value &wavelengths) {
                       0.003939804229326285f * tmp * tmp, dr::zeros<Value>());
 }
 
+/// Spectra with 31 entries represent the fixed bands 400, 410, .., 700 nm
+/// instead of randomly sampled wavelengths (see the 'shmics' integrator)
+template <typename Spectrum>
+constexpr bool has_fixed_wavelengths_v =
+    is_spectral_v<Spectrum> && dr::size_v<wavelength_t<Spectrum>> == 31;
+
 /// Helper function to sample a wavelength (and a weight) given a random number
 template <typename Float, typename Spectrum>
 std::pair<wavelength_t<Spectrum>, Spectrum> sample_wavelength(Float sample) {
@@ -478,6 +484,13 @@ std::pair<wavelength_t<Spectrum>, Spectrum> sample_wavelength(Float sample) {
         DRJIT_MARK_USED(sample);
         // Wavelengths should not be used when rendering in RGB or monochromatic modes.
         return { {}, 1.f };
+    } else if constexpr (has_fixed_wavelengths_v<Spectrum>) {
+        DRJIT_MARK_USED(sample);
+        // Every path carries all bands, there is nothing to sample
+        wavelength_t<Spectrum> wavelengths;
+        for (size_t i = 0; i < dr::size_v<wavelength_t<Spectrum>>; ++i)
+            wavelengths[i] = dr::scalar_t<Float>(400 + 10 * (int) i);
+        return { wavelengths, 1.f };
     } else {
         auto wav_sample = math::sample_shifted<wavelength_t<Spectrum>>(sample);
         return sample_rgb_spectrum(wav_sample);

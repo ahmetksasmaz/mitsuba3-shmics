@@ -79,7 +79,13 @@ public:
     D65Spectrum(const Properties &props) : Base(props) {
         m_scale = props.get<ScalarFloat>("scale", 1.f);
 
+        // Fixed wavelengths: spectrum to use in place of D65
+        if (has_fixed_wavelengths_v<Spectrum> && props.has_property("illuminant"))
+            m_illuminant = props.get_texture<Base>("illuminant");
+
         for (auto &prop : props.objects()) {
+            if (m_illuminant && prop.name() == "illuminant")
+                continue;
             Base *texture = prop.try_get<Base>();
             if (!texture)
                 Throw("Child object should be a texture object.");
@@ -175,7 +181,18 @@ public:
     UnpolarizedSpectrum eval(const SurfaceInteraction3f &si, Mask active) const override {
         MI_MASKED_FUNCTION(ProfilerPhase::TextureEvaluate, active);
 
-        if constexpr (is_spectral_v<Spectrum>) {
+        if constexpr (has_fixed_wavelengths_v<Spectrum>) {
+            // Lights have a measured spectral shape. A color or texture only
+            // sets how bright they are.
+            UnpolarizedSpectrum value =
+                m_illuminant ? m_illuminant->eval(si, active) * m_scale
+                             : m_d65->eval(si, active);
+            if (m_nested_texture)
+                value *= luminance(m_nested_texture->eval_3(si, active));
+            else if (m_has_value)
+                value *= luminance(m_color);
+            return value;
+        } else if constexpr (is_spectral_v<Spectrum>) {
             UnpolarizedSpectrum d65_val = m_d65->eval(si, active);
             if (m_nested_texture)
                 d65_val *= m_nested_texture->eval(si, active);
@@ -286,7 +303,9 @@ public:
             if (m_nested_texture)
                 return m_nested_texture->max();
             else if (m_has_value)
-                return dr::max_nested(srgb_model_mean(m_coeff) * m_factor);
+                return has_fixed_wavelengths_v<Spectrum>
+                           ? dr::max_nested(m_color)
+                           : dr::max_nested(srgb_model_mean(m_coeff) * m_factor);
             else
                 return 1.f;
         } else {
@@ -325,13 +344,15 @@ private:
     Float m_factor = 1.f;
 
     ref<Base> m_nested_texture;
+    ref<Base> m_illuminant;
     ref<Base> m_d65;
 
     ScalarFloat m_scale;
 
     bool m_has_value = false;
 
-    MI_TRAVERSE_CB(Base, m_color, m_coeff, m_factor, m_nested_texture, m_d65)
+    MI_TRAVERSE_CB(Base, m_color, m_coeff, m_factor, m_nested_texture,
+                   m_illuminant, m_d65)
 };
 
 MI_EXPORT_PLUGIN(D65Spectrum)

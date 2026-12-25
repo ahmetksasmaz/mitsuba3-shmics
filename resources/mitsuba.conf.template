@@ -324,6 +324,12 @@
         "spectrum": "Spectrum<Float, 4>"
     },
 
+    # 31 fixed bands (400, 410, .., 700 nm), used by 'shmics' and 'shmicsfilm'
+    "cuda_spectral31": {
+        "float": "dr::CUDAArray<float>",
+        "spectrum": "Spectrum<Float, 31>"
+    },
+
     "cuda_spectral_double": {
         "float": "dr::CUDAArray<double>",
         "spectrum": "Spectrum<Float, 4>"

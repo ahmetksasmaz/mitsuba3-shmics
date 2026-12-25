@@ -256,6 +256,41 @@ void build_gas(const OptixDeviceContext &context,
         compact_sizes = jit_malloc(JitBackend::CUDA,
                                    n_builds * sizeof(uint64_t));
 
+
+    // Compact the GASes built so far. The IAS build that consumes these handles
+    // is ordered after the compactions on the same stream.
+    auto compact_pending = [&]() {
+        if (pending.empty())
+            return;
+        // Read the emitted compacted sizes with one synchronizing copy.
+        std::vector<uint64_t> sizes(n_builds);
+        jit_memcpy(JitBackend::CUDA, sizes.data(), compact_sizes,
+                   n_builds * sizeof(uint64_t));
+        for (PendingGas &p : pending) {
+            size_t size = sizes[p.handle - out_accel.gas.data()];
+            OptixTraversableHandle accel = p.accel;
+            void *output_buffer = p.output_buffer;
+            if (size < p.output_size) {
+                void* compact_buffer = jit_malloc(JitBackend::CUDA, size);
+                jit_optix_check(optixAccelCompact(
+                    context,
+                    (CUstream) jit_cuda_stream(),
+                    accel,
+                    (CUdeviceptr) compact_buffer,
+                    size,
+                    &accel
+                ));
+                jit_free(output_buffer);
+                output_buffer = compact_buffer;
+            }
+            p.handle->handle = accel;
+            p.handle->buffer = output_buffer;
+            Log(Debug, "OptiX geometry: %zu MiB, compacted to %zu MiB",
+                p.output_size >> 20, size >> 20);
+        }
+        pending.clear();
+    };
+
     // ``out_accel.gas`` is sized above and never resized here, and ``pending``
     // is reserved, so the &handle / &pending entry pointers stay stable.
     for (size_t k = 0; k < n_builds; k++) {
@@ -266,6 +301,9 @@ void build_gas(const OptixDeviceContext &context,
                 : 0;
         build_single_gas(blases[indices[k]].geoms, out_accel.gas[k],
                          compact_size_slot);
+        // Do not hold several large uncompacted structures at once
+        if (compact && pending.back().output_size > (64u << 20))
+            compact_pending();
     }
 
     if (!compact) {
@@ -276,35 +314,8 @@ void build_gas(const OptixDeviceContext &context,
         return;
     }
 
-    // Read every emitted compacted size with one synchronizing copy.
-    std::vector<uint64_t> sizes(n_builds);
-    jit_memcpy(JitBackend::CUDA, sizes.data(), compact_sizes,
-               n_builds * sizeof(uint64_t));
+    compact_pending();
     jit_free(compact_sizes);
-
-    // Compact the GASes that shrink. The IAS build that consumes these handles
-    // is ordered after the compactions on the same stream.
-    for (size_t i = 0; i < pending.size(); i++) {
-        PendingGas &p = pending[i];
-        OptixTraversableHandle accel = p.accel;
-        void *output_buffer = p.output_buffer;
-        if (sizes[i] < p.output_size) {
-            void* compact_buffer = jit_malloc(JitBackend::CUDA, sizes[i]);
-            jit_optix_check(optixAccelCompact(
-                context,
-                (CUstream) jit_cuda_stream(),
-                accel,
-                (CUdeviceptr) compact_buffer,
-                sizes[i],
-                &accel
-            ));
-            jit_free(output_buffer);
-            output_buffer = compact_buffer;
-        }
-
-        p.handle->handle = accel;
-        p.handle->buffer = output_buffer;
-    }
 }
 
 void *prepare_ias(const SceneIR &sd,

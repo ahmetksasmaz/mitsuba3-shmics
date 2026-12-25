@@ -5,12 +5,25 @@
 
 NAMESPACE_BEGIN(mitsuba)
 
+template <typename Float, typename Spectrum> struct SRGBModel;
+
+/*
+ * Variants with fixed wavelengths (cuda_spectral31) do not use the smooth
+ * analytic spectra below. Their "coefficients" are the linear sRGB color
+ * itself, and evaluating them looks up a table of measured reflectances, see
+ * `SRGBModel::eval_measured()`.
+ */
 template <typename Spectrum, typename Array3f>
 MI_INLINE Spectrum srgb_model_eval(const Array3f &coeff,
                                     const wavelength_t<Spectrum> &wavelengths) {
     static_assert(!is_polarized_v<Spectrum>, "srgb_model_eval(): requires unpolarized spectrum type!");
 
-    if constexpr (is_spectral_v<Spectrum>) {
+    if constexpr (has_fixed_wavelengths_v<Spectrum>) {
+        DRJIT_MARK_USED(wavelengths);
+        using Float = dr::value_t<Spectrum>;
+        return SRGBModel<Float, Spectrum>::eval_measured(
+            Color<Float, 3>(coeff.x(), coeff.y(), coeff.z()));
+    } else if constexpr (is_spectral_v<Spectrum>) {
         Spectrum v = dr::fmadd(dr::fmadd(coeff.x(), wavelengths, coeff.y()), wavelengths, coeff.z());
 
         return dr::select(
@@ -53,10 +66,22 @@ template <typename Float, typename Spectrum> struct MI_EXPORT_LIB SRGBModel {
      */
     template <typename T> static dr::Array<T, 3> fetch(const Color<T, 3> &color) {
         if constexpr (dr::is_jit_v<T>)
-            return fetch_jit(color);
+            return has_fixed_wavelengths_v<Spectrum> ? dr::Array<T, 3>(color)
+                                                     : fetch_jit(color);
         else
-            return fetch_scalar(color);
+            return has_fixed_wavelengths_v<Spectrum> ? dr::Array<T, 3>(color)
+                                                     : fetch_scalar(color);
     }
+
+    /**
+     * \brief Measured reflectance with the given linear sRGB color
+     *
+     * Only for variants with fixed wavelengths. Interpolates the table
+     * ``data/shmics_reflectance.bin`` (tools/shmics/spectral_library.py), which
+     * holds blends of measured materials that have exactly the color of each
+     * table entry. Colors are clamped to [0, 1].
+     */
+    static unpolarized_spectrum_t<Spectrum> eval_measured(const Color<Float, 3> &color);
 
     /// Release the model and its device-resident copy
     static void static_shutdown();

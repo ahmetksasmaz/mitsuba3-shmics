@@ -117,7 +117,12 @@ public:
 
     /* In RGB variants: 3-channel array for R, G, and B components
        In spectral variants: 4-channel array for polynomial coefficients & scale */
-    static constexpr uint32_t PixelWidth = is_spectral_v<Spectrum> ? 4 : 3;
+    // Variants with fixed wavelengths: 1-channel luminance that scales the
+    // spectrum of the "illuminant" parameter (D65 by default)
+    static constexpr bool FixedWavelengths = has_fixed_wavelengths_v<Spectrum>;
+    static constexpr uint32_t PixelWidth =
+        FixedWavelengths ? 1 : (is_spectral_v<Spectrum> ? 4 : 3);
+    static constexpr uint32_t InputWidth = is_spectral_v<Spectrum> ? 4 : 3;
     using PixelData = dr::Array<Float, PixelWidth>;
     using ScalarPixelData = dr::Array<ScalarFloat, PixelWidth>;
 
@@ -173,7 +178,7 @@ public:
                 ScalarColor3f rgb = dr::load<ScalarVector3f>(in_ptr);
 
                 ScalarPixelData coeff;
-                if constexpr (is_monochromatic_v<Spectrum>) {
+                if constexpr (is_monochromatic_v<Spectrum> || FixedWavelengths) {
                     coeff = ScalarPixelData(luminance(rgb));
                 } else if constexpr (is_rgb_v<Spectrum>) {
                     coeff = rgb;
@@ -191,7 +196,7 @@ public:
 
                 // Real column x is stored at column x+1
                 dr::store(row + (x + 1) * PixelWidth, coeff);
-                in_ptr += PixelWidth;
+                in_ptr += InputWidth;
             }
         }
 
@@ -204,7 +209,10 @@ public:
 
         m_scale = dr::opaque<Float>(props.get<ScalarFloat>("scale", 1.f));
         m_mis_compensation = props.get<bool>("mis_compensation", false);
-        m_d65 = Texture::D65(1.f);
+        if (FixedWavelengths && props.has_property("illuminant"))
+            m_d65 = props.get_texture<Texture>("illuminant");
+        else
+            m_d65 = Texture::D65(1.f);
         m_flags = EmitterFlags::Infinite | EmitterFlags::SpatiallyVarying;
 
         rebuild_distribution((ScalarFloat *) bitmap_2->data());
@@ -224,7 +232,10 @@ public:
             if (tensor.ndim() != 3)
                 Throw("Environment map data has dimension %lu, expected 3", tensor.ndim());
 
-            if constexpr (is_spectral_v<Spectrum>) {
+            if constexpr (FixedWavelengths) {
+                if (tensor.shape(2) != 1)
+                    Throw("Environment map data has %lu channels, expected 1", tensor.shape(2));
+            } else if constexpr (is_spectral_v<Spectrum>) {
                 if (tensor.shape(2) != 4)
                     Throw("Environment map data has %lu channels, expected 4", tensor.shape(2));
             } else {
@@ -510,7 +521,7 @@ protected:
                 ScalarPixelData coeff = dr::load<ScalarPixelData>(
                     data + ((size_t) y * sw + (x + 1)) * PixelWidth);
                 ScalarFloat lum;
-                if constexpr (is_monochromatic_v<Spectrum>)
+                if constexpr (is_monochromatic_v<Spectrum> || FixedWavelengths)
                     lum = coeff.x();
                 else if constexpr (is_rgb_v<Spectrum>)
                     lum = luminance(ScalarColor3f(coeff));
@@ -581,7 +592,16 @@ protected:
         Point2f pos(dr::fmadd(u, res.x(), 1.f) / (res.x() + 2.f),
                     dr::fmadd(v, res.y() - 1.f, 0.5f) / res.y());
 
-        if constexpr (is_spectral_v<Spectrum>) {
+        if constexpr (FixedWavelengths) {
+            UnpolarizedSpectrum result(
+                m_texture.template eval<PixelData>(pos, active).x() * m_scale);
+            if (include_whitepoint) {
+                SurfaceInteraction3f si = dr::zeros<SurfaceInteraction3f>();
+                si.wavelengths = wavelengths;
+                result *= m_d65->eval(si, active);
+            }
+            return result;
+        } else if constexpr (is_spectral_v<Spectrum>) {
             // The spectral upsampling model is nonlinear. Use ``eval_fetch`` to
             // get the coefficients at the four corners so that we can evaluate
             // the model and interpolate ourselves.

@@ -149,7 +149,7 @@ public:
 
         if constexpr (is_spectral_v<Spectrum>) {
             if (m_curve) {
-                if (rgb_table())
+                if (rgb_table() || has_fixed_wavelengths_v<Spectrum>)
                     return srgb_model_eval<UnpolarizedSpectrum>(
                         SRGBModel<Float, Spectrum>::fetch(eval_3(si, active)), si.wavelengths);
 

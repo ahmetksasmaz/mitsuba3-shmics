@@ -97,7 +97,8 @@ public:
     Float eval_1(const SurfaceInteraction3f & /*it*/, Mask active) const override {
         MI_MASKED_FUNCTION(ProfilerPhase::TextureEvaluate, active);
         if constexpr (is_spectral_v<Spectrum>)
-            return dr::mean(srgb_model_mean(m_coeff));
+            return has_fixed_wavelengths_v<Spectrum> ? dr::mean(m_color)
+                                                     : dr::mean(srgb_model_mean(m_coeff));
         else if constexpr (is_monochromatic_v<Spectrum>)
             return luminance(m_color);
         else
@@ -124,7 +125,8 @@ public:
 
     ScalarFloat max() const override {
         if constexpr (is_spectral_v<Spectrum>)
-            return dr::max_nested(srgb_model_mean(m_coeff));
+            return has_fixed_wavelengths_v<Spectrum> ? dr::max_nested(m_color)
+                                                     : dr::max_nested(srgb_model_mean(m_coeff));
         else if constexpr (is_monochromatic_v<Spectrum>)
             return dr::max_nested(luminance(m_color));
         else

@@ -137,7 +137,7 @@ public:
 
         Float opacity = eval_opacity(si, active);
         if (sample_transmission != sample_nested)
-            opacity = sample_transmission ? 1.f : 0.f;
+            opacity = sample_transmission ? 0.f : 1.f;
 
         bs.wo                = -si.wi;
         bs.eta               = 1.f;
@@ -161,6 +161,13 @@ public:
             dr::masked(bs, nested_mask) = tmp.first;
             dr::masked(result, nested_mask) = tmp.second * opacity / dr::detach(opacity);
             dr::masked(bs.pdf, nested_mask) *= opacity;
+        }
+
+        // If only one of the lobes is enabled, its weight is not part of the
+        // sampling density. Include it to be consistent with eval() / pdf().
+        if (sample_transmission != sample_nested) {
+            Float alpha = eval_opacity(si, active);
+            result *= sample_transmission ? 1.f - alpha : alpha;
         }
 
         return { bs, result };
