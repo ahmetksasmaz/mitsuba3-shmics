@@ -16,8 +16,16 @@ patch=$PWD/tools/shmics/drjit-core.patch core=ext/drjit/ext/drjit-core
 if git -C $core apply --reverse --check "$patch" 2> /dev/null; then echo "drjit-core: already patched"
 else git -C $core apply "$patch"; echo "drjit-core: patched"; fi
 
-[ -x build-venv/bin/python ] || "${PYTHON:-python3}" -m venv build-venv
-build-venv/bin/python -m pip install -q ninja nanobind-backend numpy scipy OpenEXR Pillow
+if ! build-venv/bin/python -c "import nanobind_backend, numpy, scipy, OpenEXR, PIL, ninja" 2> /dev/null; then
+  # Debian and Ubuntu split pip out of venv (python3-venv). Without it, get pip from its authors
+  if ! build-venv/bin/python -m pip --version > /dev/null 2>&1; then
+    "${PYTHON:-python3}" -m venv --clear build-venv > /dev/null 2>&1 || {
+      "${PYTHON:-python3}" -m venv --clear --without-pip build-venv
+      curl -fsSL https://bootstrap.pypa.io/get-pip.py -o build-venv/get-pip.py
+      build-venv/bin/python build-venv/get-pip.py -q; }
+  fi
+  build-venv/bin/python -m pip install -q ninja nanobind-backend numpy scipy OpenEXR Pillow
+fi
 export PATH=$PWD/build-venv/bin:$PATH
 cmake -S . -B build -GNinja -DCMAKE_BUILD_TYPE=Release \
   -DPython_EXECUTABLE="$PWD/build-venv/bin/python" \
