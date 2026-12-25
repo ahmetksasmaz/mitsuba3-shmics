@@ -74,12 +74,15 @@ def main():
     p.add_argument("--max-texture", type=int,
                    help="use smaller versions of larger packed textures (saves GPU memory)")
     p.add_argument("--camera", type=int, help="only this camera")
+    p.add_argument("--lights", help="only this group of lights (light_groups.py); indoor lamps get a flat spectrum")
+    p.add_argument("--groups", help="light_groups.json, needed for --lights")
     a = p.parse_args()
 
     import drjit as dr
     import mitsuba as mi
     import numpy as np
     mi.set_variant("cuda_spectral31")
+    from pbrt2mitsuba import CIE_Y_INTEGRAL
     from spectral_library import CIE
 
     name = os.path.basename(os.path.normpath(a.scene))
@@ -94,14 +97,23 @@ def main():
         options["max_texture"] = str(a.max_texture)
     config = mi.parser.ParserConfig(mi.variant())
     config.merge_meshes = False
-    state = mi.parser.parse_file(config, f"{a.scene}/scene.xml", **options)
+    if a.lights:
+        from light_groups import select
+        # Flat, with luminance 1 like every lamp spectrum in spectralize.py
+        flat = CIE_Y_INTEGRAL / (CIE[1].sum() * 10)
+        text = select(f"{a.scene}/scene.xml", json.load(open(a.groups))[name][a.lights],
+                      ", ".join(f"{b}:{flat:.9g}" for b in range(400, 701, 10)) if a.lights != "outdoor" else None)
+        mi.file_resolver().prepend(os.path.abspath(a.scene))
+        state = mi.parser.parse_string(config, text, **options)
+    else:
+        state = mi.parser.parse_file(config, f"{a.scene}/scene.xml", **options)
     mi.parser.transform_all(config, state)
     scene = mi.parser.instantiate(config, state)
     scene = scene[0] if isinstance(scene, (list, tuple)) else scene
     dr.sync_thread()
     t1 = time.time()
     os.makedirs(a.out, exist_ok=True)
-    result = {"scene": name, "load_s": round(t1 - t0, 1), "lux": []}
+    result = {"scene": name, "lights": a.lights or "all", "load_s": round(t1 - t0, 1), "lux": []}
     for i, sensor in enumerate(scene.sensors()):
         if a.camera is not None and i != a.camera:
             continue

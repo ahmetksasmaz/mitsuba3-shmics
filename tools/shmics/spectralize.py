@@ -133,14 +133,36 @@ def named(e, name):
     return next((c for c in e if c.get("name") == name), None)
 
 
+def placement(shape):
+    """4 x 4 to_world matrix of a shape element."""
+    out = np.eye(4)
+    for c in shape.find("transform") if shape.find("transform") is not None else ():
+        m, v = np.eye(4), c.get("value")
+        v = np.array(v.replace(",", " ").split(), dtype=float) if v else None
+        one = 1.0 if c.tag == "scale" else 0.0
+        xyz = np.array([float(c.get(k, one)) for k in "xyz"])
+        if c.tag == "matrix":
+            m = v.reshape(4, 4)
+        elif c.tag == "translate":
+            m[:3, 3] = xyz if v is None else v
+        elif c.tag == "scale":
+            m[:3, :3] = np.diag(xyz if v is None else np.broadcast_to(v, 3))
+        elif c.tag == "rotate":
+            x, y, z = xyz / np.linalg.norm(xyz)
+            a = math.radians(float(c.get("angle")))
+            k = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+            m[:3, :3] = np.eye(3) + math.sin(a) * k + (1 - math.cos(a)) * k @ k
+        else:
+            raise ValueError(f"transform {c.tag} is not handled")
+        out = m @ out
+    return out
+
+
 def is_window(shape):
     """A rectangle light of more than 0.25 square units that stands upright."""
     if shape is None or shape.get("type") != "rectangle":
         return False
-    m = shape.find("transform/matrix")
-    if m is None:
-        return False
-    m = np.array(m.get("value").split(), dtype=float).reshape(4, 4)[:3, :3]
+    m = placement(shape)[:3, :3]
     normal = np.cross(m[:, 0], m[:, 1])
     area = np.linalg.norm(normal)
     return 4 * area > 0.25 and abs(normal[1]) < 0.5 * area
