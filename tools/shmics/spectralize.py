@@ -375,6 +375,17 @@ def convert(source, target, scale):
             c.tag, v = ("spectrum", fmt(s)) if np.ptp(s) > 0 else ("float", repr(float(s[0])))
             c.set("value", v)
             rows_m.append([label, kind, " ".join(f"{x:.4f}" for x in rgb), what, f"{d:.1f}"])
+    # Colour images marked raw hold linear RGB, but a raw image has no spectrum. A math
+    # texture takes its RGB as it is and looks up the measured reflectance.
+    for b in root.iter("bsdf"):
+        for i, c in enumerate(b):
+            if c.tag == "texture" and c.get("type") == "bitmap" and c.get("name") in (
+                    "reflectance", "diffuse_reflectance", "base_color") \
+                    and named(c, "raw") is not None and value(named(c, "raw")) == "true":
+                b[i] = ET.Element("texture", type="math", name=c.get("name"))
+                ET.SubElement(b[i], "string", name="expr", value="in[0]")
+                c.set("name", "in0")
+                b[i].append(c)
     with open(f"{target}/materials.csv", "w", newline="") as f:
         csv.writer(f).writerows([["material", "bsdf", "original rgb", "measured data", "dE"], *rows_m])
 
