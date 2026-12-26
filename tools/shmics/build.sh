@@ -24,14 +24,19 @@ if ! build-venv/bin/python -c "import nanobind_backend, numpy, scipy, OpenEXR, P
       curl -fsSL https://bootstrap.pypa.io/get-pip.py -o build-venv/get-pip.py
       build-venv/bin/python build-venv/get-pip.py -q; }
   fi
-  build-venv/bin/python -m pip install -q ninja nanobind-backend numpy scipy OpenEXR Pillow
+  build-venv/bin/python -m pip install -q ninja nanobind-backend typing_extensions numpy scipy OpenEXR Pillow
 fi
 export PATH=$PWD/build-venv/bin:$PATH
 cmake -S . -B build -GNinja -DCMAKE_BUILD_TYPE=Release \
   -DPython_EXECUTABLE="$PWD/build-venv/bin/python" \
   -DMI_DEFAULT_VARIANTS=scalar_rgb,cuda_ad_rgb,cuda_spectral31 \
   ${ARCH:+-DMI_NATIVE_FLAGS="$ARCH"}
-ninja -C build -j "${JOBS:-8}"
+# With Python 3.10 and an old LLVM, the helpers that write the type hints (.pyi) crash:
+# Python exits while Dr.Jit still starts its backends in a thread. Nothing needs these
+# files, so only other failures count
+ninja -C build -j "${JOBS:-8}" -k 0 2>&1 | tee build/build.log || {
+  if ! grep -q "^FAILED: " build/build.log || grep "^FAILED: " build/build.log | grep -qv "\.pyi"; then echo "Build failed, see build/build.log"; exit 1; fi
+  echo "Only type hints (.pyi) failed: ignored"; }
 [ $# -eq 0 ] || cp "$1" build/data/shmics_reflectance.bin
 [ -f build/data/shmics_reflectance.bin ] || echo "Still missing: build/data/shmics_reflectance.bin"
-PYTHONPATH=build/python build-venv/bin/python -c 'import mitsuba as mi; print("Mitsuba", mi.__version__, mi.variants())'
+PYTHONPATH=build/python build-venv/bin/python -c 'import time, mitsuba as mi; time.sleep(5); print("Mitsuba", mi.__version__, mi.variants())'
