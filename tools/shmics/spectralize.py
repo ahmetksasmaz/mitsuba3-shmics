@@ -47,7 +47,7 @@ METALS = ["Ag", "Al", "Au", "Be", "Cr", "Cu", "Hg", "Ir", "K", "Li", "Mo", "Nb",
 # (d65), and other lamps are led_b3 unless listed here
 WINDOW = "d65"
 NEUTRAL = {
-    "glass-of-water": "d50", "living-room-3": "a", "staircase": "incandescent",
+    "living-room-3": "a", "staircase": "incandescent",
 }
 # Sky images whose mean colour misleads (the sun outweighs the visible blue sky)
 SKY = {"house": "d65"}
